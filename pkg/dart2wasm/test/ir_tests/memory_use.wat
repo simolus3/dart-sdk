@@ -4,6 +4,7 @@
   (type $BoxedDouble (sub final $#Top (struct
     (field $field0 i32)
     (field $value f64))))
+  (memory $foo.mem (import "foo" "mem") i32 [1] page)
   (func $"main <noInline>"
     memory.size$foo.mem
     drop

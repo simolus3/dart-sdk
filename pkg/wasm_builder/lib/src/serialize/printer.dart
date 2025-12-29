@@ -260,9 +260,11 @@ class ModulePrinter {
         }
       }
 
+      printOrdered(_module.memories.imported, memoryNamer, _memories);
       printOrdered(_module.functions.imported, functionNamer, _functions);
       printOrdered(_module.globals.imported, globalNamer, _globals);
       printOrdered(_module.tables.imported, tableNamer, _tables);
+      printOrdered(_module.memories.defined, memoryNamer, _memories);
       printOrdered(_module.tables.defined, tableNamer, _tables);
       printOrdered(_module.tags.defined, tagNamer, _tags);
       printOrdered(_module.globals.defined, globalNamer, _globals);
