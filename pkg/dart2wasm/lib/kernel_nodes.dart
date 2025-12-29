@@ -205,6 +205,8 @@ mixin KernelNodes {
   late final Field wasmI64ValueField =
       index.getField("dart:_wasm", "WasmI64", "_value");
 
+  late final Class wasmMemoryClass = index.getClass('dart:wasm', 'Memory');
+
   // dart:_js_helper procedures
   late final Procedure getInternalizedString =
       index.getTopLevelProcedure("dart:_js_helper", "getInternalizedString");

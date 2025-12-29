@@ -16299,6 +16299,29 @@ const MessageCode codeVoidExpression = const MessageCode(
 );
 
 // DO NOT EDIT. THIS FILE IS GENERATED. SEE TOP OF FILE.
+const MessageCode codeWasmExternInvalidLoad = const MessageCode(
+  "WasmExternInvalidLoad",
+  problemMessage:
+      """WebAssembly elements may only be referenced to directly call a method on them.""",
+);
+
+// DO NOT EDIT. THIS FILE IS GENERATED. SEE TOP OF FILE.
+const MessageCode codeWasmExternInvalidTarget = const MessageCode(
+  "WasmExternInvalidTarget",
+  problemMessage:
+      """The receiver of this call must be a top-level variable describing the WebAssembly element.""",
+);
+
+// DO NOT EDIT. THIS FILE IS GENERATED. SEE TOP OF FILE.
+const MessageCode codeWasmExternMemoryMissingAnnotation = const MessageCode(
+  "WasmExternMemoryMissingAnnotation",
+  problemMessage:
+      """This external getter returns a memory instance, but no annotation describing it was found""",
+  correctionMessage:
+      """Try adding a `@MemoryType()` or `@Import.memory()` annotation.""",
+);
+
+// DO NOT EDIT. THIS FILE IS GENERATED. SEE TOP OF FILE.
 const MessageCode codeWasmImportOrExportInUserCode = const MessageCode(
   "WasmImportOrExportInUserCode",
   problemMessage:

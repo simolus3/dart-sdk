@@ -162,6 +162,7 @@ class WasmTarget extends Target {
         'dart:js_interop_unsafe',
         'dart:nativewrappers',
         'dart:typed_data',
+        'dart:wasm',
       ];
 
   @override
@@ -180,6 +181,7 @@ class WasmTarget extends Target {
         'dart:js_interop',
         'dart:js_interop_unsafe',
         'dart:typed_data',
+        'dart:wasm',
       ];
 
   @override
@@ -364,7 +366,10 @@ class WasmTarget extends Target {
       logger?.call("Transformed ffi annotations");
     }
 
-    wasmTrans.transformLibraries(libraries, coreTypes, hierarchy);
+    wasmTrans.WasmExternsTransformer(coreTypes, diagnosticReporter)
+        .transformLibraries(libraries);
+    wasmTrans.transformLibraries(
+        libraries, coreTypes, hierarchy, diagnosticReporter);
 
     awaitTrans.transformLibraries(libraries, hierarchy, coreTypes);
   }

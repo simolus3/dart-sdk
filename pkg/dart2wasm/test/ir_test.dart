@@ -145,12 +145,14 @@ Module parseModule(Uint8List wasmBytes) {
   const tableFilter = '// tableFilter=';
   const globalFilter = '// globalFilter=';
   const typeFilter = '// typeFilter=';
+  const memoryFilter = '// memoryFilter=';
   const compilerOption = '// compilerOption=';
 
   final functionFilters = <RegExp>[];
   final tableFilters = <RegExp>[];
   final globalFilters = <RegExp>[];
   final typeFilters = <RegExp>[];
+  final memoryFilters = <RegExp>[];
   final compilerOptions = <String>[];
 
   for (final line in dartCode.split('\n')) {
@@ -159,6 +161,7 @@ Module parseModule(Uint8List wasmBytes) {
       (tableFilter, tableFilters),
       (globalFilter, globalFilters),
       (typeFilter, typeFilters),
+      (memoryFilter, memoryFilters),
     ]) {
       if (line.startsWith(prefix)) {
         final value = line.substring(prefix.length).trim();

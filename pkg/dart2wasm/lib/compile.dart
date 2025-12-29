@@ -143,6 +143,7 @@ const List<String> _librariesToIndex = [
   "dart:core",
   "dart:ffi",
   "dart:typed_data",
+  'dart:wasm',
 ];
 
 const List<String> _binaryenFlags = [

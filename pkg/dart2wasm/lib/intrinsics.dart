@@ -2,6 +2,8 @@
 // for details. All rights reserved. Use of this source code is governed by a
 // BSD-style license that can be found in the LICENSE file.
 
+import 'dart:convert';
+
 import 'package:kernel/ast.dart';
 import 'package:kernel/core_types.dart';
 import 'package:wasm_builder/wasm_builder.dart' as w;
@@ -11,6 +13,7 @@ import 'class_info.dart';
 import 'code_generator.dart';
 import 'dynamic_forwarders.dart';
 import 'dynamic_modules.dart';
+import 'external_element.dart';
 import 'translator.dart';
 import 'types.dart';
 import 'util.dart';
@@ -461,6 +464,16 @@ class Intrinsifier {
       return w.NumType.i64;
     }
 
+    // Memory.size
+    if (cls == translator.wasmMemoryClass && name == 'size') {
+      final memory = _resolveMemoryInvocation(node.receiver, b);
+      if (memory != null) {
+        b.memory_size(memory);
+        b.i64_extend_i32_s();
+        return w.NumType.i64;
+      }
+    }
+
     return null;
   }
 
@@ -699,6 +712,114 @@ class Intrinsifier {
       }
 
       return null;
+    }
+
+    // Memory operations
+    if (cls == translator.wasmMemoryClass) {
+      final memory = _resolveMemoryInvocation(receiver, b);
+      if (memory == null) {
+        return null;
+      }
+
+      final isLoad = name.startsWith('load');
+      final isStore = name.startsWith('store');
+
+      if (name == 'grow') {
+        codeGen.translateExpression(
+            node.arguments.positional.single, w.NumType.i64);
+        b.i32_wrap_i64();
+        b.memory_grow(memory);
+        b.i64_extend_i32_s();
+        return w.NumType.i64;
+      } else if (name == 'fill') {
+        // The positional arguments in Dart are value, startOffset, length. The
+        // stack for memory_fill needs to be [..., start, value, length] though.
+        final [value, start, length] = node.arguments.positional;
+        codeGen.translateExpression(value, w.NumType.i64);
+        b.i32_wrap_i64();
+        codeGen.translateExpression(start, w.NumType.i64);
+        b.i32_wrap_i64();
+        final startVar = b.addLocal(w.NumType.i32);
+        final valueVar = b.addLocal(w.NumType.i32);
+
+        b
+          ..local_set(startVar)
+          ..local_set(valueVar)
+          ..local_get(startVar)
+          ..local_get(valueVar);
+        codeGen.translateExpression(length, w.NumType.i64);
+        b.i32_wrap_i64();
+        b.memory_fill(memory);
+        return codeGen.voidMarker;
+      } else if (isLoad || isStore) {
+        // Lookup the type from the name, since all methods are named like
+        // loadInt8 or storeFloat64
+        final accessType =
+            _MemoryAccessType.bySuffix[name.substring(isLoad ? 4 : 5)]!;
+
+        // The first argument is the dynamically-computed address.
+        final addressVar = b.addLocal(w.NumType.i32);
+        codeGen.translateExpression(
+            node.arguments.positional[0], w.NumType.i64);
+        b.i32_wrap_i64();
+        b.local_set(addressVar);
+
+        w.Local? valueVar;
+        if (isStore) {
+          // For stores, the second positional argument is the value to write.
+          valueVar = b.addLocal(accessType.wasmRepresentation);
+          codeGen.translateExpression(
+              node.arguments.positional[1], accessType.wasmRepresentation);
+          b.local_set(valueVar);
+        }
+
+        int align = 0;
+        int staticOffset = 0;
+        w.Local? dynamicOffsetVariable;
+
+        for (final NamedExpression(:name, :value) in node.arguments.named) {
+          if (name == 'align') {
+            if (_extractIntValue(value) case final parsedAlign?) {
+              align = parsedAlign;
+            } else {
+              // align is only a hint we ignore if we can't parse it. But we
+              // need to keep evaluating the expression for its side-effects.
+              codeGen.translateExpression(value, w.NumType.i64);
+              b.drop();
+            }
+          } else if (name == 'offset') {
+            if (_extractIntValue(value) case final parsedOffset?) {
+              staticOffset = parsedOffset;
+            } else {
+              dynamicOffsetVariable = b.addLocal(w.NumType.i32);
+              codeGen.translateExpression(node, w.NumType.i64);
+              b.i32_wrap_i64();
+              b.local_set(dynamicOffsetVariable);
+            }
+          } else {
+            throw UnsupportedError('Unhandled named argument: $name');
+          }
+        }
+
+        // Load base address.
+        b.local_get(addressVar);
+        // If we have a dynamic offset, add it.
+        if (dynamicOffsetVariable != null) {
+          b.local_get(dynamicOffsetVariable);
+          b.i32_add();
+        }
+
+        if (isStore) {
+          b.local_get(valueVar!);
+          accessType.storeFunction(b)(memory, staticOffset, align);
+          return codeGen.voidMarker;
+        } else {
+          accessType.loadFunction(b)(memory, staticOffset, align);
+          return accessType.wasmRepresentation;
+        }
+      } else {
+        throw UnsupportedError('Unhandled method on Memory class: $name');
+      }
     }
 
     if (node.arguments.positional.length == 1) {
@@ -2155,6 +2276,43 @@ class Intrinsifier {
     }
     return wasmType.unpacked;
   }
+
+  w.Memory? _resolveMemoryInvocation(
+      Expression expr, w.InstructionsBuilder builder) {
+    w.Memory? found;
+
+    if (expr case StaticGet(:final Procedure target)) {
+      found = translator.resolveExtern(target, builder.moduleBuilder, () {
+        return _readSerializedExternSourcePragma(target) as MemorySource?;
+      });
+    }
+
+    return found;
+  }
+
+  ExternSource? _readSerializedExternSourcePragma(Member member) {
+    for (final annotation in member.annotations) {
+      if (annotation
+          case ConstantExpression(
+            constant: InstanceConstant(:final classNode, :final fieldValues)
+          )) {
+        if (classNode != types.coreTypes.pragmaClass) continue;
+
+        final name = (fieldValues[types.coreTypes.pragmaName.fieldReference]
+                as StringConstant)
+            .value;
+        if (name == 'dart:wasm-extern-element') {
+          final value =
+              (fieldValues[types.coreTypes.pragmaOptions.fieldReference]
+                      as StringConstant)
+                  .value;
+          return ExternSource.deserialize(jsonDecode(value));
+        }
+      }
+    }
+
+    return null;
+  }
 }
 
 int? _extractIntValue(Expression expr) {
@@ -2185,4 +2343,67 @@ double? _extractDoubleValue(Expression expr) {
   }
 
   return null;
+}
+
+enum _MemoryAccessType {
+  float32('Float32', w.NumType.f64),
+  float64('Float64', w.NumType.f64),
+  int8('Int8', w.NumType.i64),
+  int16('Int16', w.NumType.i64),
+  int32('Int32', w.NumType.i64),
+  int64('Int64', w.NumType.i64),
+  uint8('Uint8', w.NumType.i64),
+  uint16('Uint16', w.NumType.i64),
+  uint32('Uint32', w.NumType.i64);
+
+  final String methodSuffix;
+  final w.NumType wasmRepresentation;
+
+  const _MemoryAccessType(
+    this.methodSuffix,
+    this.wasmRepresentation,
+  );
+
+  void Function(w.Memory, int offset, int align) loadFunction(
+      w.InstructionsBuilder builder) {
+    return switch (this) {
+      _MemoryAccessType.float32 => (memory, offset, align) {
+          builder
+            ..f32_load(memory, offset, align)
+            ..f64_promote_f32();
+        },
+      _MemoryAccessType.float64 => builder.f64_load,
+      _MemoryAccessType.int8 => builder.i64_load8_s,
+      _MemoryAccessType.int16 => builder.i64_load16_s,
+      _MemoryAccessType.int32 => builder.i64_load32_s,
+      _MemoryAccessType.int64 => builder.i64_load,
+      _MemoryAccessType.uint8 => builder.i64_load8_u,
+      _MemoryAccessType.uint16 => builder.i64_load16_u,
+      _MemoryAccessType.uint32 => builder.i64_load32_u,
+    };
+  }
+
+  void Function(w.Memory, int offset, int align) storeFunction(
+      w.InstructionsBuilder builder) {
+    return switch (this) {
+      _MemoryAccessType.float32 => (memory, offset, align) {
+          builder
+            ..f32_demote_f64()
+            ..f32_store(memory, offset, align);
+        },
+      _MemoryAccessType.float64 => builder.f64_store,
+      _MemoryAccessType.int8 => builder.i64_store8,
+      _MemoryAccessType.int16 => builder.i64_store16,
+      _MemoryAccessType.int32 => builder.i64_store32,
+      _MemoryAccessType.int64 => builder.i64_store,
+      _MemoryAccessType.uint8 ||
+      _MemoryAccessType.uint16 ||
+      _MemoryAccessType.uint32 =>
+        throw ArgumentError('Unsigned access type has no store instruction')
+    };
+  }
+
+  static final Map<String, _MemoryAccessType> bySuffix = {
+    for (final value in values) value.methodSuffix: value
+  };
 }

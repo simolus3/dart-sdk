@@ -237,6 +237,7 @@ _full_sdk_libraries = [
   "typed_data",
   "_vm",
   "_wasm",
+  "wasm",
   "web_audio",
   "web_gl",
   "web_sql",

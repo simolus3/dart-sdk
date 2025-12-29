@@ -130,7 +130,7 @@
   "wasm": {
     "include": [
       {
-        "target": "wasm_common"
+        "target": "wasm_js_common"
       }
     ],
     "libraries": {
@@ -187,7 +187,7 @@
   "wasm_js_compatibility": {
     "include": [
       {
-        "target": "wasm_common"
+        "target": "wasm_js_common"
       }
     ],
     "libraries": {
@@ -238,7 +238,12 @@
       }
     }
   },
-  "wasm_common": {
+  "wasm_js_common": {
+    "include": [
+      {
+        "target": "wasm_common"
+      }
+    ],
     "libraries": {
       "core": {
         "uri": "core/core.dart",
@@ -347,6 +352,14 @@
       "math": {
         "uri": "math/math.dart",
         "patches": "_internal/wasm/lib/math_patch.dart"
+      }
+    }
+  },
+  "wasm_common": {
+    "libraries": {
+      "wasm": {
+        "uri": "wasm/wasm.dart",
+        "patches": "_internal/wasm_common/lib/wasm_patch.dart"
       }
     }
   },

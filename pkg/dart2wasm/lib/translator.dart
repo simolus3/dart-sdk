@@ -26,6 +26,7 @@ import 'dynamic_forwarders.dart';
 import 'dynamic_module_kernel_metadata.dart';
 import 'dynamic_modules.dart';
 import 'exports.dart';
+import 'external_element.dart';
 import 'functions.dart';
 import 'globals.dart';
 import 'kernel_nodes.dart';
@@ -241,6 +242,7 @@ class Translator with KernelNodes {
   // Lazily import FFI memory if used.
   late final w.Memory ffiMemory = mainModule.memories.import("ffi", "memory",
       options.importSharedMemory, 0, options.sharedMemoryMaxPages);
+  final Map<Procedure, Object> _resolvedWasmExterns = {};
 
   /// Maps record shapes to the record class for the shape. Classes generated
   /// by `record_class_generator` library.
@@ -755,6 +757,8 @@ class Translator with KernelNodes {
 
   late final WasmFunctionImporter _importedFunctions =
       WasmFunctionImporter(this, 'func');
+  late final WasmMemoryImporter _importedMemories =
+      WasmMemoryImporter(this, 'memory');
 
   /// Generates a set of instructions to call [function] adding indirection
   /// if the call crosses a module boundary. Calls the function directly if it
@@ -2104,6 +2108,36 @@ class Translator with KernelNodes {
     _internalizedStringGlobals[(module, s)] = internalizedString;
     return internalizedString;
   }
+
+  T? resolveExtern<T extends Object>(Procedure key,
+      w.ModuleBuilder moduleBuilder, ExternSource<T>? Function() lookup) {
+    final inMain = _resolveExternInMainModule(key, lookup);
+    if (inMain == null || moduleBuilder == mainModule) {
+      return inMain;
+    }
+
+    // Extern declarations are always generated in the main module, so we need
+    // to import them from there for submodules.
+    return switch (inMain) {
+      final w.Memory memory =>
+        _importedMemories.get(memory, moduleBuilder) as T,
+      _ => throw UnsupportedError('Unhandled extern'),
+    };
+  }
+
+  T? _resolveExternInMainModule<T extends Object>(
+      Procedure key, ExternSource<T>? Function() lookup) {
+    if (_resolvedWasmExterns[key] case final resolved?) {
+      return resolved as T;
+    }
+
+    final added = lookup();
+    if (added == null) {
+      return null;
+    }
+
+    return _resolvedWasmExterns[key] = added.instantiate(mainModule);
+  }
 }
 
 class CompilationQueue {
@@ -3256,6 +3290,17 @@ class WasmGlobalImporter extends _WasmImporter<w.Global> {
         importingModule.globals.import(moduleName, importName, definition.type);
     global.globalName = definition.globalName;
     return global;
+  }
+}
+
+class WasmMemoryImporter extends _WasmImporter<w.Memory> {
+  WasmMemoryImporter(super._translator, super._exportPrefix);
+
+  @override
+  w.Memory _import(w.ModuleBuilder importingModule, w.Memory definition,
+      String moduleName, String importName) {
+    return importingModule.memories.import(moduleName, importName,
+        definition.shared, definition.minSize, definition.maxSize);
   }
 }
 

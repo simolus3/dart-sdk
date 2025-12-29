@@ -2,30 +2,41 @@
 // for details. All rights reserved. Use of this source code is governed by a
 // BSD-style license that can be found in the LICENSE file.
 
+import 'dart:convert';
+
+import 'package:front_end/src/codes/cfe_codes.dart'
+    show
+        codeWasmExternMemoryMissingAnnotation,
+        codeWasmExternInvalidLoad,
+        codeWasmExternInvalidTarget;
 import 'package:kernel/ast.dart';
 import 'package:kernel/class_hierarchy.dart';
 import 'package:kernel/clone.dart';
 import 'package:kernel/core_types.dart';
+import 'package:kernel/target/targets.dart' show DiagnosticReporter;
 import 'package:kernel/type_algebra.dart';
 import 'package:kernel/type_environment.dart';
 
+import 'external_element.dart';
 import 'factory_specializer.dart';
 import 'util.dart';
 
-void transformLibraries(
-    List<Library> libraries, CoreTypes coreTypes, ClassHierarchy hierarchy) {
-  final transformer = _WasmTransformer(coreTypes, hierarchy);
+void transformLibraries(List<Library> libraries, CoreTypes coreTypes,
+    ClassHierarchy hierarchy, DiagnosticReporter diagnosticReporter) {
+  final transformer =
+      _WasmTransformer(coreTypes, hierarchy, diagnosticReporter);
   libraries.forEach(transformer.visitLibrary);
 }
 
 void transformProcedure(
     Procedure procedure, CoreTypes coreTypes, ClassHierarchy hierarchy) {
-  final transformer = _WasmTransformer(coreTypes, hierarchy);
+  final transformer = _WasmTransformer(coreTypes, hierarchy, null);
   procedure.accept(transformer);
 }
 
 class _WasmTransformer extends Transformer {
   final TypeEnvironment env;
+  final DiagnosticReporter? _diagnosticReporter;
 
   Member? _currentMember;
   StaticTypeContext? _cachedTypeContext;
@@ -38,6 +49,7 @@ class _WasmTransformer extends Transformer {
   final Class _streamControllerClass;
   final Class _wasmArrayClass;
   final Class _wasmBaseClass;
+  final Class _memoryClass;
 
   final Procedure _completerComplete;
   final Procedure _completerConstructor;
@@ -118,7 +130,8 @@ class _WasmTransformer extends Transformer {
             'dart:_error_utils', '_throwReachabilityError'),
   };
 
-  _WasmTransformer(CoreTypes coreTypes, ClassHierarchy hierarchy)
+  _WasmTransformer(
+      CoreTypes coreTypes, ClassHierarchy hierarchy, this._diagnosticReporter)
       : env = TypeEnvironment(coreTypes, hierarchy),
         _nonNullableTypeType = coreTypes.index
             .getClass('dart:core', '_Type')
@@ -129,6 +142,7 @@ class _WasmTransformer extends Transformer {
             coreTypes.index.getClass('dart:async', 'StreamController'),
         _wasmArrayClass = coreTypes.index.getClass('dart:_wasm', 'WasmArray'),
         _wasmBaseClass = coreTypes.index.getClass('dart:_wasm', '_WasmBase'),
+        _memoryClass = coreTypes.index.getClass('dart:wasm', 'Memory'),
         _completerComplete =
             coreTypes.index.getProcedure('dart:async', 'Completer', 'complete'),
         _completerConstructor =
@@ -807,6 +821,50 @@ class _WasmTransformer extends Transformer {
   }
 
   @override
+  TreeNode visitInstanceGet(InstanceGet node) {
+    final cls = node.interfaceTarget.enclosingClass;
+    if (cls == _memoryClass) {
+      if (_isWasmExternRef(node.receiver)) {
+        return node;
+      } else {
+        _diagnosticReporter?.report(codeWasmExternInvalidTarget,
+            node.fileOffset, 0, _currentMember!.fileUri);
+      }
+    }
+
+    return super.visitInstanceGet(node);
+  }
+
+  @override
+  TreeNode visitInstanceInvocation(InstanceInvocation node) {
+    final cls = node.interfaceTarget.enclosingClass;
+    if (cls == _memoryClass) {
+      if (_isWasmExternRef(node.receiver)) {
+        node.arguments.transformChildren(this);
+        return node;
+      } else {
+        _diagnosticReporter?.report(codeWasmExternInvalidTarget,
+            node.fileOffset, 0, _currentMember!.fileUri);
+      }
+    }
+
+    return super.visitInstanceInvocation(node);
+  }
+
+  @override
+  TreeNode visitStaticGet(StaticGet node) {
+    if (node.target case final Procedure proc when _isWasmExtern(proc)) {
+      // The only valid use of a wasm element is to call an intrinsic instance
+      // method on int, in which case an outer visit method would have skipped
+      // this node. This get is invalid.
+      _diagnosticReporter?.report(codeWasmExternInvalidLoad, node.fileOffset, 1,
+          _currentMember!.fileUri);
+    }
+
+    return super.visitStaticGet(node);
+  }
+
+  @override
   TreeNode visitStaticInvocation(StaticInvocation node) {
     node.transformChildren(this);
 
@@ -851,6 +909,32 @@ class _WasmTransformer extends Transformer {
       }
     }
     return node;
+  }
+
+  /// Whether [getter] loads a WebAssembly element (like memories) that can only
+  /// be used in intrinsics.
+  bool _isWasmExtern(Member getter) {
+    for (final annotation in getter.annotations) {
+      if (annotation
+          case ConstantExpression(
+            constant: InstanceConstant(:final classNode, :final fieldValues)
+          )) {
+        if (classNode != coreTypes.pragmaClass) continue;
+
+        final name =
+            (fieldValues[coreTypes.pragmaName.fieldReference] as StringConstant)
+                .value;
+        if (name == 'dart:wasm-extern-element') {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  bool _isWasmExternRef(Expression expr) {
+    return expr is StaticGet && _isWasmExtern(expr.target);
   }
 }
 
@@ -1115,6 +1199,145 @@ class PushPopWasmArrayTransformer {
 
     return BlockExpression(
         Block(blockStatements), VariableGet(arrayGetVariable));
+  }
+}
+
+/// Transforms `@MemoryType(...) external Memory get memory` definitions and
+/// imports.
+///
+/// This involves verifying the definiton or import and generating a pragma
+/// encoding its [ExternSource]. Since memories can only be used in direct
+/// intrinsic calls, it also replaces the getter to throw:
+///
+/// ```
+/// // source
+/// @MemoryType(...)
+/// external Memory get myMemory;
+///
+/// // transformed
+/// @pragma('dart:wasm-extern-element', serialized description)
+/// Memory get myMemory => throw 'Invalid use of memory';
+/// ```
+class WasmExternsTransformer {
+  final CoreTypes _coreTypes;
+  final DiagnosticReporter? _reporter;
+
+  final Class _wasmMemoryClass;
+  final Class _memoryTypeClass;
+  final Class _importClass;
+
+  WasmExternsTransformer(this._coreTypes, this._reporter)
+      : _wasmMemoryClass = _coreTypes.index.getClass('dart:wasm', 'Memory'),
+        _memoryTypeClass = _coreTypes.index.getClass('dart:wasm', 'MemoryType'),
+        _importClass = _coreTypes.index.getClass('dart:wasm', 'Import');
+
+  void transformLibraries(Iterable<Library> libraries) {
+    libraries.forEach(transformLibrary);
+  }
+
+  void transformLibrary(Library library) {
+    for (final member in library.members) {
+      if (member.isExternal &&
+          member is Procedure &&
+          member.kind == ProcedureKind.Getter) {
+        final returnType = member.function.returnType;
+        if (returnType case InterfaceType(:final classNode)) {
+          if (classNode == _wasmMemoryClass) {
+            final source = _readMemorySourceFromMember(member);
+            if (source == null) {
+              continue; // This would have printed a warning
+            }
+
+            _attachElementDescriptionToGetter(member, source);
+          }
+        }
+      }
+    }
+  }
+
+  void _attachElementDescriptionToGetter(
+      Procedure procedure, ExternSource source) {
+    procedure.addAnnotation(ConstantExpression(
+        InstanceConstant(_coreTypes.pragmaClass.reference, [], {
+      _coreTypes.pragmaName.fieldReference:
+          StringConstant('dart:wasm-extern-element'),
+      _coreTypes.pragmaOptions.fieldReference:
+          StringConstant(jsonEncode(source.serialize()))
+    })));
+  }
+
+  MemorySource? _readMemorySourceFromMember(Member member) {
+    for (final metadata in member.annotations) {
+      if (metadata case ConstantExpression(:final constant)) {
+        if (_readMemorySourceFromAnnotation(constant) case final source?) {
+          return source;
+        }
+      }
+    }
+
+    _reporter?.report(codeWasmExternMemoryMissingAnnotation, member.fileOffset,
+        1, member.fileUri);
+    return null;
+  }
+
+  MemorySource? _readMemorySourceFromAnnotation(Constant constant) {
+    (int, int?) readLimits(InstanceConstant constant) {
+      int minimum = 0;
+      int? maximum;
+
+      constant.fieldValues.forEach((ref, value) {
+        switch (ref.asField.name.text) {
+          case 'minimum':
+            minimum = (value as IntConstant).value;
+          case 'maximum':
+            if (value is IntConstant) {
+              maximum = value.value;
+            }
+        }
+      });
+
+      return (minimum, maximum);
+    }
+
+    (int, int?) readMemoryType(InstanceConstant constant) {
+      final limits = constant.fieldValues.values.single;
+      return readLimits(limits as InstanceConstant);
+    }
+
+    if (constant is InstanceConstant) {
+      if (constant.classNode == _memoryTypeClass) {
+        final (min, max) = readMemoryType(constant);
+        return MemorySource(minSize: min, maxSize: max);
+      } else if (constant.classNode == _importClass) {
+        String? moduleName;
+        String? itemName;
+        (int, int?)? limits;
+
+        constant.fieldValues.forEach((ref, value) {
+          switch (ref.asField.name.text) {
+            case 'moduleName':
+              moduleName = (value as StringConstant).value;
+            case 'itemName':
+              itemName = (value as StringConstant).value;
+            case '_externType':
+              final instance = value as InstanceConstant;
+              if (instance.classNode == _memoryTypeClass) {
+                limits = readMemoryType(instance);
+              }
+          }
+        });
+
+        if (moduleName != null && itemName != null && limits != null) {
+          return MemorySource(
+            import: ImportName(moduleName!, itemName!),
+            minSize: limits!.$1,
+            maxSize: limits!.$2,
+          );
+        }
+      }
+    }
+
+    return null;
   }
 }
 

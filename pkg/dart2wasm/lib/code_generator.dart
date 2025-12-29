@@ -104,7 +104,11 @@ abstract class AstCodeGenerator
       {};
 
   /// Create a code generator for a member or one of its lambdas.
-  AstCodeGenerator(this.translator, this.functionType, this.enclosingMember);
+  AstCodeGenerator(this.translator, this.functionType, this.enclosingMember) {
+    if (enclosingMember.name.text == '_memory') {
+      print('fu');
+    }
+  }
 
   List<w.ValueType> get outputs => functionType.outputs;
 

@@ -205,6 +205,11 @@ const Map<String, LibraryInfo> libraries = const {
     maturity: Maturity.UNSTABLE,
     platforms: VM_PLATFORM,
   ),
+  'wasm': const LibraryInfo(
+    'wasm/wasm.dart',
+    categories: 'Client',
+    maturity: Maturity.EXPERIMENTAL,
+  ),
   'web_audio': const LibraryInfo(
     'web_audio/dart2js/web_audio_dart2js.dart',
     categories: 'Client',
