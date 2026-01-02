@@ -131,7 +131,9 @@ class FieldIndex {
         FieldIndex.syncStarIteratorCurrent);
     check(translator.syncStarIteratorClass, "_yieldStarIterable",
         FieldIndex.syncStarIteratorYieldStarIterable);
-    check(translator.ffiPointerClass, "_address", FieldIndex.ffiPointerAddress);
+    if (translator.ffiPointerClass case final ffiPointer?) {
+      check(ffiPointer, "_address", FieldIndex.ffiPointerAddress);
+    }
   }
 }
 
@@ -266,7 +268,8 @@ class ClassInfoCollector {
       translator.coreTypes.recordClass,
       translator.index.getClass("dart:core", "_Type"),
       translator.index.getClass("dart:_list", "WasmListBase"),
-      translator.index.getClass("dart:_string", "JSStringImpl"),
+      translator.index.getClass("dart:_string",
+          translator.options.standalone ? "ExternStringImpl" : "JSStringImpl"),
     };
     for (final name in const <String>[
       "ByteBuffer",

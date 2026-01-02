@@ -40,6 +40,7 @@ import 'transformers.dart' as wasmTrans;
 enum Mode {
   regular,
   jsCompatibility,
+  standalone,
 }
 
 class Dart2WasmConstantsBackend extends ConstantsBackend {
@@ -127,14 +128,16 @@ class WasmTarget extends Target {
   String get name {
     return switch (mode) {
       Mode.regular => 'wasm',
-      Mode.jsCompatibility => 'wasm_js_compatibility'
+      Mode.jsCompatibility => 'wasm_js_compatibility',
+      Mode.standalone => 'wasm_standalone',
     };
   }
 
   String get platformFile {
     return switch (mode) {
       Mode.regular => 'dart2wasm_platform.dill',
-      Mode.jsCompatibility => 'dart2wasm_js_compatibility_platform.dill'
+      Mode.jsCompatibility => 'dart2wasm_js_compatibility_platform.dill',
+      Mode.standalone => 'dart2wasm_standalone_platform.dill',
     };
   }
 
@@ -147,22 +150,24 @@ class WasmTarget extends Target {
         'dart:_boxed_double',
         'dart:_boxed_int',
         'dart:_compact_hash',
-        'dart:_http',
         'dart:_internal',
-        'dart:_js_helper',
-        'dart:_js_types',
         'dart:_list',
         'dart:_string',
         'dart:_wasm',
         'dart:async',
-        'dart:developer',
-        'dart:ffi',
-        'dart:io',
-        'dart:js_interop',
-        'dart:js_interop_unsafe',
-        'dart:nativewrappers',
         'dart:typed_data',
         'dart:wasm',
+        if (mode != Mode.standalone) ...[
+          'dart:_http',
+          'dart:_js_helper',
+          'dart:_js_types',
+          'dart:js_interop',
+          'dart:js_interop_unsafe',
+          'dart:nativewrappers',
+          'dart:developer',
+          'dart:ffi',
+          'dart:io',
+        ],
       ];
 
   @override
@@ -172,16 +177,18 @@ class WasmTarget extends Target {
         'dart:_boxed_int',
         'dart:_compact_hash',
         'dart:_error_utils',
-        'dart:_js_helper',
-        'dart:_js_types',
         'dart:_list',
         'dart:_string',
         'dart:_wasm',
         'dart:collection',
-        'dart:js_interop',
-        'dart:js_interop_unsafe',
         'dart:typed_data',
         'dart:wasm',
+        if (mode != Mode.standalone) ...[
+          'dart:_js_helper',
+          'dart:_js_types',
+          'dart:js_interop',
+          'dart:js_interop_unsafe',
+        ],
       ];
 
   @override
@@ -287,7 +294,7 @@ class WasmTarget extends Target {
       ...jsInteropHelper.calculateTransitiveImportsOfJsInteropIfUsed(
           component.libraries, Uri.parse("dart:_string")),
     };
-    if (transitiveImportingJSInterop.isEmpty) {
+    if (transitiveImportingJSInterop.isEmpty || mode == Mode.standalone) {
       logger?.call("Skipped JS interop transformations");
     } else {
       _performJSInteropTransformations(component, coreTypes, hierarchy,
@@ -495,8 +502,8 @@ class WasmTarget extends Target {
 
   @override
   Class concreteStringLiteralClass(CoreTypes coreTypes, String value) {
-    return _jsString ??=
-        coreTypes.index.getClass("dart:_string", "JSStringImpl");
+    return _jsString ??= coreTypes.index.getClass("dart:_string",
+        mode == Mode.standalone ? "ExternStringImpl" : "JSStringImpl");
   }
 
   // In dart2wasm we can't assume that `x == "hello"` means `x`'s class is

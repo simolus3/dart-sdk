@@ -77,6 +77,11 @@ abstract class AstCodeGenerator
   final Map<VariableDeclaration, w.Local> locals = {};
   w.Local? thisLocal;
   w.Local? preciseThisLocal;
+
+  /// Local to store function return value when we run a finalizer before
+  /// returning. The last finalizer that runs reads the return value from this
+  /// local to return. This local is only created when we see a `return` in a
+  /// `try-finally` statement.
   w.Local? returnValueLocal;
   final Map<TypeParameter, w.Local> typeLocals = {};
 
@@ -84,13 +89,18 @@ abstract class AstCodeGenerator
   // local directly if a field has both a default value and a FieldInitializer.
   final Map<Field, w.Local> fieldLocals = {};
 
-  /// Finalizers to run on `return`.
-  final List<TryBlockFinalizer> returnFinalizers = [];
+  /// `finally` blocks wrapping the current code block.
+  final List<Finalizer> finalizerStack = [];
 
-  /// Finalizers to run on a `break`. `breakFinalizers[L].last` (which should
-  /// always be present) is the `br` target for the label `L` that will run the
-  /// finalizers, or break out of the loop.
-  final LinkedHashMap<LabeledStatement, List<w.Label>> breakFinalizers =
+  /// Code generators for breaking out of wrapping labeled blocks.
+  ///
+  /// In a `break l` statement, `breakTargets[l].last` (always available)
+  /// generates the code for the statement.
+  ///
+  /// When entering a `try-finally` block, we add code generators for wrapping
+  /// labels to jump to the finalizer block instead.
+  final LinkedHashMap<LabeledStatement,
+          List<void Function(w.InstructionsBuilder)>> breakTargets =
       LinkedHashMap();
 
   final List<({w.Local exceptionLocal, w.Local stackTraceLocal})>
@@ -777,15 +787,22 @@ abstract class AstCodeGenerator
   @override
   void visitLabeledStatement(LabeledStatement node) {
     w.Label label = b.block();
-    breakFinalizers[node] = <w.Label>[label];
+    breakTargets[node] = [(b) => b.br(label)];
     translateStatement(node.body);
-    breakFinalizers.remove(node);
+    breakTargets.remove(node);
     b.end();
   }
 
   @override
   void visitBreakStatement(BreakStatement node) {
-    b.br(breakFinalizers[node.target]!.last);
+    breakTargets[node.target]!.last(b);
+    if (finalizerStack.isNotEmpty) {
+      for (Finalizer finalizer in finalizerStack) {
+        if (finalizer.wrappingLabels.contains(node.target)) {
+          finalizer.breakTargets.add(node.target);
+        }
+      }
+    }
   }
 
   @override
@@ -909,14 +926,32 @@ abstract class AstCodeGenerator
     }
   }
 
+  void _standaloneTryCatch(TryCatch node) {
+    translateStatement(node.body); // TODO
+  }
+
   @override
   void visitTryCatch(TryCatch node) {
     // It is not valid Dart to have a try without a catch.
     assert(node.catches.isNotEmpty);
 
+    if (translator.options.standalone) {
+      return _standaloneTryCatch(node);
+    }
+
     final w.RefType exceptionType = translator.topTypeNonNullable;
     final w.RefType stackTraceType = translator.stackTraceType;
-
+    final w.RefType exnRefType = w.RefType.exn(nullable: true);
+    // Stash the original exception in a local so we can push it back onto the
+    // stack after each type test. Also, store the stack trace in a local.
+    w.Local thrownExceptionLocal = addLocal(exceptionType);
+    w.Local thrownStackTraceLocal = addLocal(stackTraceType);
+    w.Local exnRefLocal = addLocal(exnRefType);
+    tryBlockLocals.add((
+      exceptionLocal: thrownExceptionLocal,
+      stackTraceLocal: thrownStackTraceLocal
+    ));
+    // Jump target when `try` block exits without exceptions.
     final w.Label wrapperBlock = b.block();
 
     // Create a block target for each Dart `catch` block, to be able to share
@@ -924,25 +959,29 @@ abstract class AstCodeGenerator
     // block, when the block can catch both Dart and JS exceptions.
     // The `end` for the Wasm `try` block works as the first exception handler
     // target.
-    List<w.Label> catchBlockLabels = List.generate(node.catches.length - 1,
-        (i) => b.block([], [exceptionType, stackTraceType]),
+    List<w.Label> catchBlockLabels = List.generate(node.catches.length,
+        (i) => b.block([], [exceptionType, stackTraceType, exnRefType]),
         growable: true);
-
-    w.Label try_ = b.try_([], [exceptionType, stackTraceType]);
-    catchBlockLabels.add(try_);
-
     catchBlockLabels = catchBlockLabels.reversed.toList();
 
+    final w.Label? catchAllRefLabel =
+        node.catches.any((c) => guardCanMatchJSException(translator, c.guard))
+            ? b.block([], [exnRefType])
+            : null;
+    final w.Label catchRefLabel =
+        b.block([], [exceptionType, stackTraceType, exnRefType]);
+    final List<w.TryTableCatch> tryTableCatchBlocks = [];
+    tryTableCatchBlocks.add(w.CatchRef(
+        translator.exceptionTag.getExceptionTag(b.moduleBuilder),
+        catchRefLabel));
+    if (catchAllRefLabel != null) {
+      tryTableCatchBlocks.add(w.CatchAllRef(catchAllRefLabel));
+    }
+
+    b.try_table(tryTableCatchBlocks, [], []);
     translateStatement(node.body);
     b.br(wrapperBlock);
-
-    // Stash the original exception in a local so we can push it back onto the
-    // stack after each type test. Also, store the stack trace in a local.
-    w.Local thrownException = addLocal(exceptionType);
-    w.Local thrownStackTrace = addLocal(stackTraceType);
-
-    tryBlockLocals.add(
-        (exceptionLocal: thrownException, stackTraceLocal: thrownStackTrace));
+    b.end(); // end tryTable
 
     void emitCatchBlock(
         w.Label catchBlockTarget, Catch catch_, bool emitGuard) {
@@ -957,26 +996,30 @@ abstract class AstCodeGenerator
 
       // Only emit the type test if the guard is not [Object].
       if (emitGuard) {
-        b.local_get(thrownException);
+        b.local_get(thrownExceptionLocal);
         types.emitIsTest(this, guard,
             translator.coreTypes.objectNonNullableRawType, catch_.location);
         b.i32_eqz();
         b.br_if(catchBlock);
       }
 
-      b.local_get(thrownException);
-      b.local_get(thrownStackTrace);
+      b.local_get(thrownExceptionLocal);
+      b.local_get(thrownStackTraceLocal);
+      b.local_get(exnRefLocal);
       b.br(catchBlockTarget);
-
       b.end(); // end catchBlock.
     }
 
-    // Insert a catch instruction which will catch any thrown Dart
-    // exceptions.
-    b.catch_legacy(translator.getExceptionTag(b.moduleBuilder));
+    // TODO: Use try_table block as the target for a catch block.
+    // Currently blocks can't refer to themselves. Can we add the target after
+    // creating try_table?
+    b.unreachable();
 
-    b.local_set(thrownStackTrace);
-    b.local_set(thrownException);
+    b.end(); // catchRefLabel
+    b.local_set(exnRefLocal);
+    b.local_set(thrownStackTraceLocal);
+    b.local_set(thrownExceptionLocal);
+
     for (int catchBlockIndex = 0;
         catchBlockIndex < node.catches.length;
         catchBlockIndex += 1) {
@@ -993,25 +1036,21 @@ abstract class AstCodeGenerator
       }
     }
 
-    // Rethrow if all the catch blocks fall through
-    b.rethrow_(try_);
+    // Rethrow if all the catch blocks fall through.
+    b.local_get(exnRefLocal);
+    b.throw_ref();
 
     // If we have a catches that are generic enough to catch a JavaScript
     // error, we need to put that into a catch_all block.
-    if (node.catches
-        .any((c) => guardCanMatchJSException(translator, c.guard))) {
-      // This catches any objects that aren't dart exceptions, such as
-      // JavaScript exceptions or objects.
-      b.catch_all_legacy();
-
+    if (catchAllRefLabel != null) {
       // We can't inspect the thrown object in a catch_all and get a stack
       // trace, so we just attach the current stack trace.
       call(translator.stackTraceCurrent.reference);
-      b.local_set(thrownStackTrace);
+      b.local_set(thrownStackTraceLocal);
 
       // We create a generic JavaScript error in this case.
       call(translator.javaScriptErrorFactory.reference);
-      b.local_set(thrownException);
+      b.local_set(thrownExceptionLocal);
 
       for (int catchBlockIndex = 0;
           catchBlockIndex < node.catches.length;
@@ -1036,22 +1075,24 @@ abstract class AstCodeGenerator
       }
 
       // Rethrow if the catch block falls through
-      b.rethrow_(try_);
+      b.local_get(exnRefLocal);
+      b.throw_ref();
     }
 
     for (Catch catch_ in node.catches) {
       b.end();
-      b.local_set(thrownStackTrace);
-      b.local_set(thrownException);
+      b.local_set(exnRefLocal);
+      b.local_set(thrownStackTraceLocal);
+      b.local_set(thrownExceptionLocal);
 
       final VariableDeclaration? exceptionDeclaration = catch_.exception;
       if (exceptionDeclaration != null) {
         initializeVariable(exceptionDeclaration, () {
-          b.local_get(thrownException);
+          b.local_get(thrownExceptionLocal);
           // Type test passed, downcast the exception to the expected type.
           translator.convertType(
             b,
-            thrownException.type,
+            thrownExceptionLocal.type,
             translator.translateType(exceptionDeclaration.type),
           );
         });
@@ -1060,7 +1101,7 @@ abstract class AstCodeGenerator
       final VariableDeclaration? stackTraceDeclaration = catch_.stackTrace;
       if (stackTraceDeclaration != null) {
         initializeVariable(
-            stackTraceDeclaration, () => b.local_get(thrownStackTrace));
+            stackTraceDeclaration, () => b.local_get(thrownStackTraceLocal));
       }
 
       translateStatement(catch_.body);
@@ -1073,88 +1114,88 @@ abstract class AstCodeGenerator
 
   @override
   void visitTryFinally(TryFinally node) {
-    // We lower a [TryFinally] to a number of nested blocks, depending on how
-    // many different code paths we have that run the finally block.
-    //
-    // We emit the finalizer once in a catch, to handle the case where the try
-    // throws. Once outside of the catch, to handle the case where the try does
-    // not throw. If there is a return within the try block, then we emit the
-    // finalizer one more time along with logic to continue walking up the
-    // stack.
-    //
-    // A `break L` can run more than one finalizer, and each of those
-    // finalizers will need to be run in a different `try` block. So for each
-    // wrapping label we generate a block to run the finalizer on `break` and
-    // then branch to the right Wasm block to either run the next finalizer or
-    // break.
-
-    // The block for the try-finally statement. Used as `br` target in normal
-    // execution after the finalizer (no throws, returns, or breaks).
-    w.Label tryFinallyBlock = b.block();
-
-    // Create one block for each wrapping label.
-    for (final labelBlocks in breakFinalizers.values.toList().reversed) {
-      labelBlocks.add(b.block());
-    }
-
-    // Continuation of this block runs the finalizer and returns (or jumps to
-    // the next finalizer block). Used as `br` target on `return`.
-    w.Label returnFinalizerBlock = b.block();
-    returnFinalizers.add(TryBlockFinalizer(returnFinalizerBlock));
-
-    w.Label tryBlock = b.try_();
-    translateStatement(node.body);
-
-    final bool mustHandleReturn =
-        returnFinalizers.removeLast().mustHandleReturn;
-
-    // `break` statements in the current finalizer and the rest will not run
-    // the current finalizer, update the `break` targets.
-    final removedBreakTargets = <LabeledStatement, w.Label>{};
-    for (final breakFinalizerEntry in breakFinalizers.entries) {
-      removedBreakTargets[breakFinalizerEntry.key] =
-          breakFinalizerEntry.value.removeLast();
-    }
-
-    // Handle Dart exceptions.
-    b.catch_legacy(translator.getExceptionTag(b.moduleBuilder));
-    translateStatement(node.finalizer);
-    b.rethrow_(tryBlock);
-
-    // Handle JS exceptions.
-    b.catch_all_legacy();
-    translateStatement(node.finalizer);
-    b.rethrow_(tryBlock);
-
-    b.end(); // tryBlock
-
-    // Run finalizer on normal execution (no breaks, throws, or returns).
-    translateStatement(node.finalizer);
-    b.br(tryFinallyBlock);
-    b.end(); // returnFinalizerBlock
-
-    // Run the finalizer on `return`.
-    if (mustHandleReturn) {
-      translateStatement(node.finalizer);
-      if (returnFinalizers.isNotEmpty) {
-        b.br(returnFinalizers.last.label);
-      } else {
-        if (returnValueLocal != null) {
-          b.local_get(returnValueLocal!);
-          translator.convertType(b, returnValueLocal!.type, returnType);
-        }
-        _returnFromFunction();
+    final w.RefType exnRefType = w.RefType.exn(nullable: true);
+    final w.Local finalizerContinuationVar = addLocal(w.NumType.i32);
+    final w.Local finalizerExceptionVar = addLocal(exnRefType);
+    final w.Label fallthroughBlock = b.block();
+    final w.Label finalizerBlock = b.block();
+    final w.Label catchAllRefBlock = b.block([], [exnRefType]);
+    b.try_table([w.CatchAllRef(catchAllRefBlock)]);
+    finalizerStack.add(Finalizer(
+        finalizerBlock, finalizerContinuationVar, breakTargets.keys.toSet()));
+    {
+      int labeledStatementIndex = 0;
+      for (var entry in breakTargets.entries) {
+        final i = labeledStatementIndex;
+        entry.value.add((b) {
+          b.i32_const(i + continuationJump);
+          b.local_set(finalizerContinuationVar);
+          b.br(finalizerBlock);
+        });
+        labeledStatementIndex += 1;
       }
     }
-
-    // Generate finalizers for `break`s in the `try` block.
-    for (final removedBreakTargetEntry in removedBreakTargets.entries) {
-      b.end();
-      translateStatement(node.finalizer);
-      b.br(breakFinalizers[removedBreakTargetEntry.key]!.last);
+    translateStatement(node.body);
+    for (var targets in breakTargets.values) {
+      targets.removeLast();
     }
-
-    b.end(); // tryFinallyBlock
+    final finalizer = finalizerStack.removeLast();
+    b.end(); // try_table
+    b.br(finalizerBlock); // skip catchAllRefBlock
+    b.end(); // catchAllRefBlock
+    // catchAllRefBlock continuation, finalizerBlock
+    b.local_set(finalizerExceptionVar);
+    b.i32_const(continuationRethrow);
+    b.local_set(finalizerContinuationVar);
+    b.end(); // finalizerBlock
+    translateStatement(node.finalizer);
+    // Fallthrough
+    b.local_get(finalizerContinuationVar);
+    b.i32_const(continuationFallthrough);
+    b.i32_eq();
+    b.if_();
+    b.br(fallthroughBlock);
+    b.end();
+    // Return
+    if (finalizer.mustHandleReturn) {
+      b.local_get(finalizerContinuationVar);
+      b.i32_const(continuationReturn);
+      b.i32_eq();
+      b.if_();
+      final parentFinalizer =
+          finalizerStack.isEmpty ? null : finalizerStack.last;
+      if (parentFinalizer != null) {
+        b.i32_const(continuationReturn);
+        b.local_set(parentFinalizer.continuationVar);
+        b.br(parentFinalizer.target);
+      } else {
+        b.local_get(returnValueLocal!);
+        translator.convertType(
+            b, returnValueLocal!.type, functionType.outputs.single);
+        _returnFromFunction();
+      }
+      b.end();
+    }
+    // Rethrow
+    b.local_get(finalizerContinuationVar);
+    b.i32_const(continuationRethrow);
+    b.i32_eq();
+    b.if_();
+    b.local_get(finalizerExceptionVar);
+    b.throw_ref();
+    b.end();
+    // Break out of a labeled statement
+    for (var target in finalizer.breakTargets) {
+      final labeledStatementIndex = breakTargets.keys.toList().indexOf(target);
+      b.local_get(finalizerContinuationVar);
+      b.i32_const(labeledStatementIndex + continuationJump);
+      b.i32_eq();
+      b.if_();
+      breakTargets[target]!.last(b);
+      b.end();
+    }
+    b.unreachable();
+    b.end(); // fallthroughBlock
   }
 
   @override
@@ -1339,19 +1380,20 @@ abstract class AstCodeGenerator
     // as the stack unwinds. When we get to the top of the finalizer stack, we
     // will handle the return using [returnValueLocal] if this function returns
     // a value.
-    if (returnFinalizers.isNotEmpty) {
-      for (TryBlockFinalizer finalizer in returnFinalizers) {
+    if (finalizerStack.isNotEmpty) {
+      for (Finalizer finalizer in finalizerStack) {
         finalizer.mustHandleReturn = true;
       }
       if (returnType != voidMarker) {
         // Since the flow of the return value through the returnValueLocal
         // crosses control-flow constructs, the local needs to always have a
         // defaultable type in order for the Wasm code to validate.
-        returnValueLocal ??=
-            addLocal(returnType.withNullability(true), name: "returnValue");
+        returnValueLocal ??= addLocal(returnType.withNullability(true));
         b.local_set(returnValueLocal!);
       }
-      b.br(returnFinalizers.last.label);
+      b.i32_const(continuationReturn);
+      b.local_set(finalizerStack.last.continuationVar);
+      b.br(finalizerStack.last.target);
     } else {
       _returnFromFunction();
     }
@@ -4210,18 +4252,6 @@ class SynchronousLambdaCodeGenerator extends AstCodeGenerator {
   }
 }
 
-class TryBlockFinalizer {
-  /// `br` target to run the finalizer
-  final w.Label label;
-
-  /// Whether the last finalizer in the chain should return. When this is
-  /// `false` the block won't be used, as the block is for running finalizers
-  /// when returning.
-  bool mustHandleReturn = false;
-
-  TryBlockFinalizer(this.label);
-}
-
 /// Holds information of a switch statement, to be used when doing a backward
 /// jump to it
 class SwitchBackwardJumpInfo {
@@ -4961,7 +4991,7 @@ extension MacroAssembler on w.InstructionsBuilder {
     ref_cast(translator.topTypeNonNullable);
   }
 
-  /// `[ref _Closure] -> [ref Any]
+  /// `[ref _Closure] -> [ref Any]`
   ///
   /// Given a closure returns the vtable of the closure.
   void emitGetClosureVtable(Translator translator) {
@@ -5177,4 +5207,43 @@ bool guardCanMatchJSException(Translator translator, DartType guard) {
     return guardCanMatchJSException(translator, guard.bound);
   }
   return false;
+}
+
+// The default continuation should have value 0 to allow initializing the
+// continuation variable extra instructions.
+const int continuationFallthrough = 0;
+const int continuationReturn = 1;
+const int continuationRethrow = 2;
+// For larger continuation values, `value - continuationJump` gives us the
+// target block index to jump.
+const int continuationJump = 3;
+
+class Finalizer {
+  /// `br` target that jumps to the finalizer code.
+  final w.Label target;
+
+  /// Local that holds how the finalizer block should continue after running.
+  final w.Local continuationVar;
+
+  /// Number of [LabeledStatement]s that wrap the `try-finally` block.
+  ///
+  /// This is used to determine which finalizers a `break` statement may run.
+  final Set<LabeledStatement> wrappingLabels;
+
+  /// Whether the finalizer can be executed as a result of a `return` statement.
+  /// When this is `true`, the finalizer should check whether `continuationVar`
+  /// value is `continuationReturn` and return from the function after running
+  /// (or jump to the parent finalizer, if exists).
+  bool mustHandleReturn = false;
+
+  /// `break` targets ([LabeledStatement]s) that this finalizer may jump to.
+  ///
+  /// When a `try` code in a `try-finally` statement breaks to a label `l`, and
+  /// `l` wraps the finalizer (i.e. it's in [wrappingLabels]), we add the
+  /// statement to this set.
+  ///
+  /// The finalizer should consider these targets when checking the continuation
+  /// variable ([continuationVar]).
+  final Set<LabeledStatement> breakTargets = {};
+  Finalizer(this.target, this.continuationVar, this.wrappingLabels);
 }

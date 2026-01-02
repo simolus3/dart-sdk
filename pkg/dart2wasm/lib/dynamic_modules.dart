@@ -116,6 +116,8 @@ class DynamicMainModuleStrategy extends ModuleStrategy with KernelNodes {
   final CoreTypes coreTypes;
   @override
   final LibraryIndex index;
+  @override
+  TranslatorOptions get translatorOptions => options.translatorOptions;
   final WasmCompilerOptions options;
   final Uri dynamicInterfaceSpecificationBaseUri;
   final String dynamicInterfaceSpecification;

@@ -1368,7 +1368,7 @@ class Intrinsifier {
         Expression pointerArg = node.arguments.positional[0];
         Expression offsetArg = node.arguments.positional[1];
         final ffiPointerDartType =
-            InterfaceType(translator.ffiPointerClass, Nullability.nonNullable);
+            InterfaceType(translator.ffiPointerClass!, Nullability.nonNullable);
         final ffiPointerWasmType =
             translator.translateType(ffiPointerDartType) as w.RefType;
         codeGen.translateExpression(pointerArg, ffiPointerWasmType);

@@ -44,6 +44,16 @@ final List<Option> options = [
     o.environment['dart.wasm.js_compatibility'] = 'true';
   }, defaultsTo: _d.translatorOptions.jsCompatibility),
   Flag(
+    "standalone",
+    (o, value) {
+      o.translatorOptions.standalone = value;
+      o.environment['dart.wasm.standalone'] = 'true';
+    },
+    defaultsTo: _d.translatorOptions.standalone,
+    help: 'Generate a WebAssembly module that can run outside of JavaScript '
+        'contexts.',
+  ),
+  Flag(
       "enable-asserts", (o, value) => o.translatorOptions.enableAsserts = value,
       defaultsTo: _d.translatorOptions.enableAsserts),
   Flag("omit-explicit-checks",

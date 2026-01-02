@@ -59,6 +59,7 @@ Component transformComponent(
   bool treeShakeProtobufs = false,
   bool treeShakeProtobufMixins = false,
   bool useRapidTypeAnalysis = true,
+  bool supportFfi = true,
 }) {
   void ignoreAmbiguousSupertypes(Class cls, Supertype a, Supertype b) {}
   final hierarchy =
@@ -162,6 +163,7 @@ Component transformComponent(
     coreTypes,
     hierarchy,
     treeShakeWriteOnlyFields: treeShakeWriteOnlyFields,
+    supportFfi: supportFfi,
   ).transformComponent(component);
 
   final closureIdMetadata = ClosureIdMetadataRepository();
@@ -939,7 +941,7 @@ class TreeShaker {
   final Set<ExtensionTypeDeclaration> _usedExtensionTypeDeclarations =
       new Set<ExtensionTypeDeclaration>();
   final Set<Typedef> _usedTypedefs = new Set<Typedef>();
-  final FinalizableTypes _finalizableTypes;
+  final FinalizableTypes? _finalizableTypes;
   late final FieldMorpher fieldMorpher;
   late final _TreeShakerTypeVisitor typeVisitor;
   late final _TreeShakerConstantVisitor constantVisitor;
@@ -952,11 +954,15 @@ class TreeShaker {
     CoreTypes coreTypes,
     ClassHierarchy hierarchy, {
     this.treeShakeWriteOnlyFields = true,
-  }) : _finalizableTypes = new FinalizableTypes(
-         coreTypes,
-         typeFlowAnalysis.libraryIndex,
-         hierarchy,
-       ) {
+    bool supportFfi = true,
+  }) : _finalizableTypes =
+           supportFfi
+               ? new FinalizableTypes(
+                 coreTypes,
+                 typeFlowAnalysis.libraryIndex,
+                 hierarchy,
+               )
+               : null {
     fieldMorpher = new FieldMorpher(this);
     typeVisitor = new _TreeShakerTypeVisitor(this);
     constantVisitor = new _TreeShakerConstantVisitor(this, typeVisitor);
@@ -992,7 +998,8 @@ class TreeShaker {
   bool isFieldSetterReachable(Field f) => typeFlowAnalysis.isFieldSetterUsed(f);
   bool isMemberReferencedFromNativeCode(Member m) =>
       typeFlowAnalysis.nativeCodeOracle.isMemberReferencedFromNativeCode(m);
-  bool isFieldFinalizable(Field f) => _finalizableTypes.isFieldFinalizable(f);
+  bool isFieldFinalizable(Field f) =>
+      _finalizableTypes?.isFieldFinalizable(f) ?? false;
   bool isTypedefUsed(Typedef t) => _usedTypedefs.contains(t);
 
   bool retainField(Field f) =>

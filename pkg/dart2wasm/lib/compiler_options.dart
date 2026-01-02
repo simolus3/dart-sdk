@@ -89,6 +89,17 @@ class WasmCompilerOptions {
   bool get readCodegen => phases.first == CompilerPhase.codegen;
 
   void validate() {
+    if (translatorOptions.standalone) {
+      if (translatorOptions.enableDeferredLoading || enableDynamicModules) {
+        throw ArgumentError("--standalone does not support dynamic loading");
+      }
+
+      if (translatorOptions.jsCompatibility) {
+        throw ArgumentError(
+            '--standalone and JS compatibility are incompatible.');
+      }
+    }
+
     if (translatorOptions.importSharedMemory &&
         translatorOptions.sharedMemoryMaxPages == null) {
       throw ArgumentError("--shared-memory-max-pages must be specified if "

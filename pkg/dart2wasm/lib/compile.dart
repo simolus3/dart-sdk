@@ -43,7 +43,7 @@ import 'modules.dart';
 import 'record_class_generator.dart';
 import 'records.dart';
 import 'target.dart' as wasm show Mode;
-import 'target.dart' hide Mode;
+import 'target.dart';
 import 'translator.dart';
 import 'util.dart';
 
@@ -201,6 +201,8 @@ Future<CompilationResult> compile(
   final wasm.Mode mode;
   if (options.translatorOptions.jsCompatibility) {
     mode = wasm.Mode.jsCompatibility;
+  } else if (options.translatorOptions.standalone) {
+    mode = wasm.Mode.standalone;
   } else {
     mode = wasm.Mode.regular;
   }
@@ -439,10 +441,16 @@ Future<CompilationResult> _runTfaPhase(
         component, options.deleteToStringPackageUri);
   }
 
-  var jsInteropMethods = js.performJSInteropTransformations(
-      component.getDynamicSubmoduleLibraries(coreTypes),
-      coreTypes,
-      classHierarchy);
+  var jsInteropMethods = switch (target.mode) {
+    wasm.Mode.regular ||
+    wasm.Mode.jsCompatibility =>
+      js.performJSInteropTransformations(
+        component.getDynamicSubmoduleLibraries(coreTypes),
+        coreTypes,
+        classHierarchy,
+      ),
+    wasm.Mode.standalone => <Procedure, ({String importName, String jsCode})>{},
+  };
 
   final dynamicMainModuleUri =
       await ioManager.resolveUri(options.dynamicMainModuleUri);
@@ -543,7 +551,8 @@ Future<CompilationResult> _runTfaPhase(
         useRapidTypeAnalysis: true,
         treeShakeProtobufs: options.translatorOptions.enableProtobufTreeShaker,
         treeShakeProtobufMixins:
-            options.translatorOptions.enableProtobufMixinTreeShaker);
+            options.translatorOptions.enableProtobufMixinTreeShaker,
+        supportFfi: target.mode != wasm.Mode.standalone);
 
     // TFA may have tree shaken members that are in the library index cache.
     // To avoid having dangling references in the index, we create a new one.
@@ -649,21 +658,6 @@ Future<CompilationResult> _runCodegenPhase(
   final isDynamicSubmodule =
       options.dynamicModuleType == DynamicModuleType.submodule;
 
-  final jsRuntime = isDynamicSubmodule
-      ? jsRuntimeFinalizer.generateDynamicSubmodule(
-          translator.functions.translatedProcedures,
-          translator.options.requireJsStringBuiltin,
-          translator.internalizedStringsForJSRuntime)
-      : jsRuntimeFinalizer.generate(
-          moduleOutputData.mainModule.moduleImportName,
-          translator.functions.translatedProcedures,
-          translator.internalizedStringsForJSRuntime,
-          translator.options.requireJsStringBuiltin,
-          translator.options.enableDeferredLoading ||
-              translator.options.enableMultiModuleStressTestMode ||
-              translator.dynamicModuleSupportEnabled);
-
-  final supportJs = _generateSupportJs(options.translatorOptions);
   if (isDynamicMainModule) {
     await serializeMainModuleMetadata(component, translator, ioManager);
     await serializeMainModuleComponent(
@@ -676,8 +670,25 @@ Future<CompilationResult> _runCodegenPhase(
     await writeLoadIdsFile(component, coreTypes, options, loadingMap);
   }
 
-  await ioManager.writeJsRuntime(jsRuntime);
-  await ioManager.writeSupportJs(supportJs);
+  if (!options.translatorOptions.standalone) {
+    final jsRuntime = isDynamicSubmodule
+        ? jsRuntimeFinalizer.generateDynamicSubmodule(
+            translator.functions.translatedProcedures,
+            translator.options.requireJsStringBuiltin,
+            translator.internalizedStringsForJSRuntime)
+        : jsRuntimeFinalizer.generate(
+            moduleOutputData.mainModule.moduleImportName,
+            translator.functions.translatedProcedures,
+            translator.internalizedStringsForJSRuntime,
+            translator.options.requireJsStringBuiltin,
+            translator.options.enableDeferredLoading ||
+                translator.options.enableMultiModuleStressTestMode ||
+                translator.dynamicModuleSupportEnabled);
+
+    final supportJs = _generateSupportJs(options.translatorOptions);
+    await ioManager.writeJsRuntime(jsRuntime);
+    await ioManager.writeSupportJs(supportJs);
+  }
 
   return CodegenResult(options.outputFile, modules.length);
 }

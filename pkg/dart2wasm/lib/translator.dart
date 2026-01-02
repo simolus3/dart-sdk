@@ -48,6 +48,7 @@ class TranslatorOptions {
   int optimizationLevel = 1;
   bool? inliningOverride;
   bool jsCompatibility = false;
+  bool standalone = false;
   bool? omitImplicitTypeChecksOverride;
   bool omitExplicitTypeChecks = false;
   bool? omitBoundsChecksOverride;
@@ -82,6 +83,7 @@ class TranslatorOptions {
     sink.writeInt(optimizationLevel);
     sink.writeNullable(inliningOverride, sink.writeBool);
     sink.writeBool(jsCompatibility);
+    sink.writeBool(standalone);
     sink.writeNullable(omitImplicitTypeChecksOverride, sink.writeBool);
     sink.writeBool(omitExplicitTypeChecks);
     sink.writeNullable(omitBoundsChecksOverride, sink.writeBool);
@@ -110,6 +112,7 @@ class TranslatorOptions {
     options.optimizationLevel = source.readInt();
     options.inliningOverride = source.readNullable(source.readBool);
     options.jsCompatibility = source.readBool();
+    options.standalone = source.readBool();
     options.omitImplicitTypeChecksOverride =
         source.readNullable(source.readBool);
     options.omitExplicitTypeChecks = source.readBool();
@@ -155,6 +158,8 @@ class Translator with KernelNodes {
   final List<Library> libraries;
   @override
   final CoreTypes coreTypes;
+  @override
+  TranslatorOptions get translatorOptions => options;
   late final TypeEnvironment typeEnvironment;
   final ClosedWorldClassHierarchy hierarchy;
   late final ClassHierarchySubtypes subtypes;

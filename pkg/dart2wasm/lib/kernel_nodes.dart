@@ -6,6 +6,8 @@ import 'package:kernel/ast.dart';
 import 'package:kernel/core_types.dart';
 import 'package:kernel/library_index.dart';
 
+import 'translator.dart';
+
 /// Kernel nodes for classes and members referenced specifically by the
 /// compiler.
 mixin KernelNodes {
@@ -15,12 +17,17 @@ mixin KernelNodes {
 
   CoreTypes get coreTypes;
 
+  TranslatorOptions get translatorOptions;
+
+  String get _stringImplName =>
+      translatorOptions.standalone ? "ExternStringImpl" : "JSStringImpl";
+
   // dart:_internal classes
   late final Class symbolClass = index.getClass("dart:_internal", "Symbol");
 
   // dart:_js_types classes
   late final Class jsStringClass =
-      index.getClass("dart:_string", "JSStringImpl");
+      index.getClass("dart:_string", _stringImplName);
 
   // dart:collection classes
   late final Class hashFieldBaseClass =
@@ -165,7 +172,9 @@ mixin KernelNodes {
       index.getTopLevelProcedure("dart:async", "_makeFuture");
 
   // dart:ffi classes
-  late final Class ffiPointerClass = index.getClass("dart:ffi", "Pointer");
+  late final Class? ffiPointerClass = translatorOptions.standalone
+      ? null
+      : index.getClass("dart:ffi", "Pointer");
 
   // dart:_wasm classes
   late final Library wasmLibrary = index.getLibrary("dart:_wasm");
@@ -217,17 +226,17 @@ mixin KernelNodes {
 
   // dart:_js_types procedures
   late final Procedure jsStringEquals =
-      index.getProcedure("dart:_string", "JSStringImpl", "==");
+      index.getProcedure("dart:_string", _stringImplName, "==");
   late final Procedure jsStringInterpolate =
-      index.getProcedure("dart:_string", "JSStringImpl", "_interpolate");
+      index.getProcedure("dart:_string", _stringImplName, "_interpolate");
   late final Procedure jsStringInterpolate1 =
-      index.getProcedure("dart:_string", "JSStringImpl", "_interpolate1");
+      index.getProcedure("dart:_string", _stringImplName, "_interpolate1");
   late final Procedure jsStringInterpolate2 =
-      index.getProcedure("dart:_string", "JSStringImpl", "_interpolate2");
+      index.getProcedure("dart:_string", _stringImplName, "_interpolate2");
   late final Procedure jsStringInterpolate3 =
-      index.getProcedure("dart:_string", "JSStringImpl", "_interpolate3");
+      index.getProcedure("dart:_string", _stringImplName, "_interpolate3");
   late final Procedure jsStringInterpolate4 =
-      index.getProcedure("dart:_string", "JSStringImpl", "_interpolate4");
+      index.getProcedure("dart:_string", _stringImplName, "_interpolate4");
 
   // dart:collection procedures and fields
   late final Procedure mapFactory =
