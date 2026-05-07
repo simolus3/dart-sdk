@@ -409,13 +409,7 @@ and `base64 -w 0`:
 const _wasmStandaloneArrayHelper =
     'AGFzbQEAAAABKgdedwFeeAFebwFgA2MAf38BZG9gA2QBf38BZG9gA2QAf38BZG9gAAFkAgIkAQ53YXNtOmpzLXN0cmluZxFmcm9tQ2hhckNvZGVBcnJheQADAwQDBAUGB0gDFHN0cmluZ0Zyb21Bc2NpaUJ5dGVzAAEXc3RyaW5nRnJvbUNoYXJDb2RlQXJyYXkAAhNlbXB0eUV4dGVyblJlZkFycmF5AAMKWwNDAgF/AWQAIAIhA0EAIAL7BgAhBAJAA0AgA0F/aiEDIAMgAUgNASAEIAMgACAD+w0B+w4ADAALAAsgBEEAIAT7DxAACw0AIAAgASABIAJqEAALBwBBAPsHAgs=';
 
-String dart2wasmHtml(
-  String title,
-  String wasmPath,
-  String mjsPath,
-  String supportJsPath,
-  bool standalone,
-) {
+String dart2WasmStandaloneHtml(String title, String wasmPath) {
   const standaloneEmbedder =
       """
     const { instance: helperInstance } = await WebAssembly.instantiate(Uint8Array.fromBase64('$_wasmStandaloneArrayHelper'), {}, {
@@ -627,11 +621,58 @@ String dart2wasmHtml(
       reportTaskEvent: (taskId, flowId, type, name, jsonArgs) => {},
     };
 """;
-  final additionalImports = standalone ? '{ dart: dartEmbedder }' : '{}';
-  final mainInvocation = standalone
-      ? r'appInstance.instantiatedModule.exports.$invokeMain(helperInstance.exports.emptyExternRefArray())'
-      : 'appInstance.invokeMain();';
 
+  return """
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="dart.unittest" content="full-stack-traces">
+  <title> Test $title </title>
+  <link rel="preload" href="$wasmPath" as="fetch" crossorigin>
+  <style>
+     .unittest-table { font-family:monospace; border:1px; }
+     .unittest-pass { background: #6b3;}
+     .unittest-fail { background: #d55;}
+     .unittest-error { background: #a11;}
+  </style>
+</head>
+<body>
+  <h1> Running $title</h1>
+  <script type="text/javascript"
+          src="/root_dart/pkg/test_runner/lib/src/test_controller.js">
+  </script>
+  <script type="module">
+  $standaloneEmbedder
+
+  // Default stack trace limit in V8 is 10, which hides some of the stack frames
+  // we check in stack trace tests.
+  Error.stackTraceLimit = 20;
+  async function loadAndRun(wasmPath) {
+    const wasm = await WebAssembly.instantiateStreaming(fetch(wasmPath), {dart: dartEmbedder});
+    window.loadData = async (relativeToWasmFileUri) => {
+      const path = '$wasmPath'.slice(0, wasmPath.lastIndexOf('/'));
+      const response = await fetch(`\${path}/\${relativeToWasmFileUri}`);
+      return response.arrayBuffer();
+    };
+
+    dartMainRunner(() => {
+      appInstance.exports.\$invokeMain(helperInstance.exports.emptyExternRefArray());
+    });
+  }
+
+  loadAndRun('$wasmPath');
+  </script>
+</body>
+</html>""";
+}
+
+String dart2wasmHtml(
+  String title,
+  String wasmPath,
+  String mjsPath,
+  String supportJsPath,
+) {
   return """
 <!DOCTYPE html>
 <html>
@@ -674,13 +715,12 @@ String dart2wasmHtml(
       const response = await fetch(`\${path}/\${relativeToWasmFileUri}`);
       return response.arrayBuffer();
     };
-${standalone ? standaloneEmbedder : ''}
-    const appInstance = await compiledApp.instantiate($additionalImports, {
+    const appInstance = await compiledApp.instantiate({}, {
       loadDeferredModules: (modules, handleWasmBytes) =>
         Promise.all(modules.map((m) => fetch(m).then((b) => handleWasmBytes(m, b)))),
     });
     dartMainRunner(() => {
-      $mainInvocation
+      appInstance.invokeMain();
     });
   }
 

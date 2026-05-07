@@ -307,7 +307,7 @@ wasm_standalone:
     js_interop:
       # TODO(63166): Remove js_interop from wasm_standalone. It's fundamentally unsupported, but
       # currently added as a stub because APIs in dart:_wasm reference it.
-      uri: _internal/wasm/lib/js_interop.dart
+      uri: _internal/wasm_standalone/lib/js_interop.dart
       support_conditional_import: false
 
 wasm_js_common:

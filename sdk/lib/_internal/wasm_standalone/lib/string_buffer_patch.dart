@@ -4,7 +4,6 @@
 
 import 'dart:_embedder';
 import 'dart:_internal' show patch;
-import 'dart:_js_helper';
 import 'dart:_string';
 import 'dart:_wasm';
 
@@ -75,7 +74,7 @@ class StringBuffer {
   void _writeString(String str) {
     stringBufferWriteString(
       _hostBuffer,
-      jsStringFromDartString(str).wrappedExternRef,
+      embedderStringFromDartString(str).wrappedExternRef,
     );
   }
 }

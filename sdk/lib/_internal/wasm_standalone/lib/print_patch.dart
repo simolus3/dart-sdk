@@ -3,8 +3,8 @@
 // BSD-style license that can be found in the LICENSE file.
 
 import 'dart:_embedder' as embedder;
-import 'dart:_js_helper' show jsStringFromDartString, JSExternWrapperExt;
+import 'dart:_string' show embedderStringFromDartString;
 
 @patch
 void printToConsole(String line) =>
-    embedder.print(jsStringFromDartString(line).wrappedExternRef);
+    embedder.print(embedderStringFromDartString(line).wrappedExternRef);

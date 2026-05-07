@@ -9,43 +9,24 @@ import 'dart:_object_helper';
 import 'dart:_string_helper';
 import 'dart:_wasm';
 
-abstract class StringUncheckedOperationsBase {
-  int _codeUnitAtUnchecked(int index);
-  String _substringUnchecked(int start, int end);
-}
+part 'regexp.dart';
 
 extension StringUncheckedOperations on String {
   @pragma('wasm:prefer-inline')
   int codeUnitAtUnchecked(int index) =>
-      unsafeCast<StringUncheckedOperationsBase>(
-        this,
-      )._codeUnitAtUnchecked(index);
+      unsafeCast<JSStringImpl>(this)._codeUnitAtUnchecked(index);
 
   @pragma('wasm:prefer-inline')
   String substringUnchecked(int start, int end) =>
-      unsafeCast<StringUncheckedOperationsBase>(
-        this,
-      )._substringUnchecked(start, end);
+      unsafeCast<JSStringImpl>(this)._substringUnchecked(start, end);
 }
 
-final class JSStringImpl implements String, StringUncheckedOperationsBase {
+final class JSStringImpl implements String {
   WasmExternRef? _ref;
 
   JSStringImpl.fromRefUnchecked(this._ref);
 
   WasmExternRef? get wrappedExternRef => _ref;
-
-  @pragma('wasm:entry-point')
-  factory JSStringImpl.fromRef(WasmExternRef? ref) {
-    // TODO: Remove?
-    return JSStringImpl.fromRefUnchecked(ref);
-  }
-
-  @pragma('wasm:entry-point')
-  static JSStringImpl? fromRefNullable(WasmExternRef? ref) {
-    // TODO: Remove?
-    return null;
-  }
 
   // TODO: Remove?
   @pragma("wasm:prefer-inline")
@@ -619,3 +600,9 @@ final class JSStringImpl implements String, StringUncheckedOperationsBase {
 String _matchString(Match match) => match[0]!;
 
 String _stringIdentity(String string) => string;
+
+@patch
+@pragma('wasm:prefer-inline')
+JSStringImpl embedderStringFromDartString(String s) {
+  return unsafeCast<JSStringImpl>(s);
+}
