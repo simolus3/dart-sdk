@@ -88,27 +88,15 @@ final class JSStringImpl implements String {
         .toString();
   }
 
-  static const _codeUnitsCacheSize = 512;
-  @pragma('wasm:initialize-at-startup')
-  static final _codeUnitsCache = WasmArray<WasmI16>(_codeUnitsCacheSize);
   static JSStringImpl fromAsciiBytes(
     WasmArray<WasmI8> source,
     int start,
     int end,
   ) {
-    final length = end - start;
-    if (length <= _codeUnitsCacheSize) {
-      final array = _codeUnitsCache;
-      for (int i = 0; i < length; ++i) {
-        array.write(i, source.readUnsigned(start++));
-      }
-      return fromCharCodeArray(array, 0, length);
-    }
-    final array = WasmArray<WasmI16>(length);
-    for (int i = 0; i < length; ++i) {
-      array.write(i, source.readUnsigned(start++));
-    }
-    return fromCharCodeArray(array, 0, length);
+    final length = WasmI32(end - start);
+    return JSStringImpl.fromRefUnchecked(
+      embedder.stringFromAsciiBytes(source, WasmI32(start), length),
+    );
   }
 
   static JSStringImpl fromCharCodeArray(
@@ -186,7 +174,6 @@ final class JSStringImpl implements String {
   }
 
   @override
-  @pragma('dyn-module:callable')
   @pragma('wasm:pure-function')
   String operator +(String other) {
     return JSStringImpl.fromRefUnchecked(
@@ -220,9 +207,17 @@ final class JSStringImpl implements String {
         return result.toString();
       }
       return JSStringImpl.fromRefUnchecked(
-        embedder.stringReplaceAll(
+        embedder.stringReplaceAllString(
           wrappedExternRef,
           unsafeCast<JSStringImpl>(from).wrappedExternRef,
+          unsafeCast<JSStringImpl>(to).wrappedExternRef,
+        ),
+      );
+    } else if (from is EmbedderRegExp) {
+      return JSStringImpl.fromRefUnchecked(
+        embedder.stringReplaceAllRegExp(
+          wrappedExternRef,
+          from._regexp,
           unsafeCast<JSStringImpl>(to).wrappedExternRef,
         ),
       );
@@ -250,61 +245,7 @@ final class JSStringImpl implements String {
     String Function(Match)? onMatch,
     String Function(String)? onNonMatch,
   }) {
-    if (onMatch == null) onMatch = _matchString;
-    if (onNonMatch == null) onNonMatch = _stringIdentity;
-    if (from is String) {
-      final patternLength = from.length;
-      if (patternLength == 0) {
-        // Pattern is the empty string.
-        StringBuffer buffer = StringBuffer();
-        int i = 0;
-        buffer.write(onNonMatch(""));
-        final length = this.length;
-        while (i < length) {
-          buffer.write(onMatch(StringMatch(i, this, "")));
-          // Special case to avoid splitting a surrogate pair.
-          int code = codeUnitAt(i);
-          if ((code & ~0x3FF) == 0xD800 && length > i + 1) {
-            // Leading surrogate;
-            code = codeUnitAt(i + 1);
-            if ((code & ~0x3FF) == 0xDC00) {
-              // Matching trailing surrogate.
-              buffer.write(onNonMatch(substring(i, i + 2)));
-              i += 2;
-              continue;
-            }
-          }
-          buffer.write(onNonMatch(this[i]));
-          i++;
-        }
-        buffer.write(onMatch(StringMatch(i, this, "")));
-        buffer.write(onNonMatch(""));
-        return buffer.toString();
-      }
-      StringBuffer buffer = StringBuffer();
-      int startIndex = 0;
-      final length = this.length;
-      while (startIndex < length) {
-        int position = indexOf(from, startIndex);
-        if (position == -1) {
-          break;
-        }
-        buffer.write(onNonMatch(substring(startIndex, position)));
-        buffer.write(onMatch(StringMatch(position, this, from)));
-        startIndex = position + patternLength;
-      }
-      buffer.write(onNonMatch(substring(startIndex)));
-      return buffer.toString();
-    }
-    StringBuffer buffer = StringBuffer();
-    int startIndex = 0;
-    for (Match match in from.allMatches(this)) {
-      buffer.write(onNonMatch(substring(startIndex, match.start)));
-      buffer.write(onMatch(match));
-      startIndex = match.end;
-    }
-    buffer.write(onNonMatch(substring(startIndex)));
-    return buffer.toString();
+    return splitMapJoinImpl(this, from, onMatch, onNonMatch);
   }
 
   String _replaceRange(int start, int end, String replacement) {
@@ -341,32 +282,7 @@ final class JSStringImpl implements String {
 
   @override
   List<String> split(Pattern pattern) {
-    final result = <String>[];
-    // End of most recent match. That is, start of next part to add to result.
-    int start = 0;
-    // Length of most recent match.
-    // Set >0, so no match on the empty string causes the result to be [""].
-    int length = 1;
-    for (var match in pattern.allMatches(this)) {
-      int matchStart = match.start;
-      int matchEnd = match.end;
-      length = matchEnd - matchStart;
-      if (length == 0 && start == matchStart) {
-        // An empty match right after another match is ignored.
-        // This includes an empty match at the start of the string.
-        continue;
-      }
-      int end = matchStart;
-      result.add(substring(start, end));
-      start = matchEnd;
-    }
-    if (start < this.length || length > 0) {
-      // An empty match at the end of the string does not cause a "" at the
-      // end.  A non-empty match ending at the end of the string does add a
-      // "".
-      result.add(substring(start));
-    }
-    return result;
+    return genericSplitImpl(this, pattern);
   }
 
   @override
@@ -501,13 +417,10 @@ final class JSStringImpl implements String {
             WasmI32(start),
           )
           .toIntSigned();
+    } else if (pattern is EmbedderRegExp) {
+      final match = pattern._search(this, start, false);
+      return match?.start ?? -1;
     } else {
-      /**
-      // TODO: Make _EmbedderRegExp accessible here
-      Match? match = js.firstMatchAfter(pattern, this.toJS, start);
-      return (match == null) ? -1 : match.start;
- */
-
       for (int i = start; i <= length; i++) {
         if (pattern.matchAsPrefix(this, i) != null) return i;
       }
@@ -546,7 +459,7 @@ final class JSStringImpl implements String {
   bool contains(Pattern other, [int startIndex = 0]) {
     final length = this.length;
     RangeErrorUtils.checkValueBetweenZeroAndPositiveMax(startIndex, length);
-    if (other is String) {
+    if (other is String || other is EmbedderRegExp) {
       return indexOf(other, startIndex) >= 0;
     } else {
       return other.allMatches(substring(startIndex)).isNotEmpty;

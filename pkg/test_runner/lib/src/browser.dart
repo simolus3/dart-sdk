@@ -343,6 +343,9 @@ and `base64 -w 0`:
   (import "wasm:js-string" "fromCharCodeArray"
     (func $fromCharCodeArray (param (ref null $i16array) i32 i32) (result (ref extern)))
   )
+  (import "wasm:js-string" "intoCharCodeArray"
+    (func $intoCharCodeArray (param (ref null extern) (ref null $i16array) i32) (result i32))
+  )
 
   (func (export "stringFromAsciiBytes")
     (param $arr (ref $i8array))
@@ -400,6 +403,18 @@ and `base64 -w 0`:
     )
   )
 
+  (func (export "stringToCharCodeArray")
+    (param $str externref)
+    (param $array (ref $i16array))
+    (param $start i32)
+
+    (drop (call $intoCharCodeArray
+      (local.get $str)
+      (local.get $arr)
+      (local.get $start)
+    ))
+  )
+
   (func (export "emptyExternRefArray")
     (result (ref $externarray))
     (array.new_default $externarray (i32.const 0))
@@ -407,7 +422,11 @@ and `base64 -w 0`:
 )
  */
 const _wasmStandaloneArrayHelper =
-    'AGFzbQEAAAABKgdedwFeeAFebwFgA2MAf38BZG9gA2QBf38BZG9gA2QAf38BZG9gAAFkAgIkAQ53YXNtOmpzLXN0cmluZxFmcm9tQ2hhckNvZGVBcnJheQADAwQDBAUGB0gDFHN0cmluZ0Zyb21Bc2NpaUJ5dGVzAAEXc3RyaW5nRnJvbUNoYXJDb2RlQXJyYXkAAhNlbXB0eUV4dGVyblJlZkFycmF5AAMKWwNDAgF/AWQAIAIhA0EAIAL7BgAhBAJAA0AgA0F/aiEDIAMgAUgNASAEIAMgACAD+w0B+w4ADAALAAsgBEEAIAT7DxAACw0AIAAgASABIAJqEAALBwBBAPsHAgs=';
+    'AGFzbQEAAAABOQledwFeeAFebwFgA2MAf38BZG9gA29jAH8Bf2ADZAF/fwFkb2ADZAB/fwFkb2ADb2QAfwBgAAFkAgJHAg53YXNtOmpzLXN0cmluZxFmcm9tQ2hhckNvZGVBcnJheQADDndhc206anMtc3RyaW5nEWludG9DaGFyQ29kZUFycmF5AAQDBQQFBgcIB2AEFHN0cmluZ0Zyb21Bc2NpaUJ5dGVzAAIXc3RyaW5nRnJvbUNoYXJDb2RlQXJyYXkAAxVzdHJpbmdUb0NoYXJDb2RlQXJyYXkABBNlbXB0eUV4dGVyblJlZkFycmF5AAUKZwRDAgF/AWQAIAIhA0EAIAL7BgAhBAJAA0AgA0F/aiEDIAMgAUgNASAEIAMgACAD+w0B+w4ADAALAAsgBEEAIAT7DxAACw0AIAAgASABIAJqEAALCwAgACABIAIQARoLBwBBAPsHAgs=';
+
+/*
+
+*/
 
 String dart2WasmStandaloneHtml(String title, String wasmPath) {
   const standaloneEmbedder =
@@ -440,6 +459,42 @@ String dart2WasmStandaloneHtml(String title, String wasmPath) {
       stringFromCharCodeArray: (chars, start, length) => {
         const str = helperInstance.exports.stringFromCharCodeArray(chars, start, length);
         return str;
+      },
+      stringLength: (s) => s.length,
+      stringEquals: (a, b) => a === b,
+      stringCompare: (a, b) => a.compareTo(b),
+      stringCodeUnitAt: (str, idx) => str.charCodeAt(idx),
+      stringIndexOfString: (a, b, start) => a.indexOf(b, start),
+      stringLastIndexOfString: (a, b, start) => a.lastIndexOf(b, start),
+      stringReplaceAllString: (str, needle, replace) => str.replaceAll(needle, replace),
+      stringReplaceAllRegExp: (str, regex, replace) => str.replaceAll(regex.regular, replace),
+      stringSubstring: (str, start, end) => str.substring(start, end),
+      stringToLowerCase: (str) => str.toLowerCase(),
+      stringToUpperCase: (str) => str.toUpperCase(),
+      stringConcat: (a, b) => a + b,
+      stringRepeat: (str, amount) => str.repeat(amount),
+      stringReplaceRange: (str, start, end, replacement) => {
+        const before = str.substring(0, start);
+        const after = str.substring(end);
+        return before + replacement + after;
+      },
+      stringTrim: (str, left, right) => {
+        const trimLeft = Boolean(left);
+        const trimRight = Boolean(right);
+        let result = str;
+        if (trimLeft && trimRight) {
+          result = str.trim();
+        } else if (trimLeft) {
+          result = str.trimStart();
+        } else if (trimRight) {
+          result = str.trimEnd();
+        }
+
+        // TODO: Also trim other whitespace characters
+        return result;
+      },
+      stringToCodeUnits: (str, array, startIndex) => {
+        helperInstance.exports.stringToCharCodeArray(str, array, startIndex);
       },
       monotonicClockFrequency: () => 1_000_000,
       monotonicClockTicks: () => BigInt(Math.round(performance.now() * 1000)),
@@ -649,7 +704,7 @@ String dart2WasmStandaloneHtml(String title, String wasmPath) {
   // we check in stack trace tests.
   Error.stackTraceLimit = 20;
   async function loadAndRun(wasmPath) {
-    const wasm = await WebAssembly.instantiateStreaming(fetch(wasmPath), {dart: dartEmbedder});
+    const { instance } = await WebAssembly.instantiateStreaming(fetch(wasmPath), {dart: dartEmbedder});
     window.loadData = async (relativeToWasmFileUri) => {
       const path = '$wasmPath'.slice(0, wasmPath.lastIndexOf('/'));
       const response = await fetch(`\${path}/\${relativeToWasmFileUri}`);
@@ -657,7 +712,7 @@ String dart2WasmStandaloneHtml(String title, String wasmPath) {
     };
 
     dartMainRunner(() => {
-      appInstance.exports.\$invokeMain(helperInstance.exports.emptyExternRefArray());
+      instance.exports.\$invokeMain(helperInstance.exports.emptyExternRefArray());
     });
   }
 

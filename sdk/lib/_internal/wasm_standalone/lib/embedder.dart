@@ -94,8 +94,20 @@ external WasmI32 stringLastIndexOfString(
   WasmExternRef? b,
   WasmI32 start,
 );
-@pragma("wasm:import", "dart.stringReplaceAll")
-external WasmExternRef? stringReplaceAll(
+
+/// Specialization for [String.replaceAll] where the pattern is an embedder-
+/// managed string.
+@pragma("wasm:import", "dart.stringReplaceAllString")
+external WasmExternRef? stringReplaceAllString(
+  WasmExternRef? string,
+  WasmExternRef? needle,
+  WasmExternRef? replacement,
+);
+
+/// Specialization for [String.replaceAll] where the pattern is an embedder-
+/// managed regular expression.
+@pragma("wasm:import", "dart.stringReplaceAllRegExp")
+external WasmExternRef? stringReplaceAllRegExp(
   WasmExternRef? string,
   WasmExternRef? needle,
   WasmExternRef? replacement,

@@ -309,61 +309,7 @@ final class JSStringImpl extends js.JSExternWrapper
     String Function(Match)? onMatch,
     String Function(String)? onNonMatch,
   }) {
-    if (onMatch == null) onMatch = _matchString;
-    if (onNonMatch == null) onNonMatch = _stringIdentity;
-    if (from is String) {
-      final patternLength = from.length;
-      if (patternLength == 0) {
-        // Pattern is the empty string.
-        StringBuffer buffer = StringBuffer();
-        int i = 0;
-        buffer.write(onNonMatch(""));
-        final length = this.length;
-        while (i < length) {
-          buffer.write(onMatch(StringMatch(i, this, "")));
-          // Special case to avoid splitting a surrogate pair.
-          int code = codeUnitAt(i);
-          if ((code & ~0x3FF) == 0xD800 && length > i + 1) {
-            // Leading surrogate;
-            code = codeUnitAt(i + 1);
-            if ((code & ~0x3FF) == 0xDC00) {
-              // Matching trailing surrogate.
-              buffer.write(onNonMatch(substring(i, i + 2)));
-              i += 2;
-              continue;
-            }
-          }
-          buffer.write(onNonMatch(this[i]));
-          i++;
-        }
-        buffer.write(onMatch(StringMatch(i, this, "")));
-        buffer.write(onNonMatch(""));
-        return buffer.toString();
-      }
-      StringBuffer buffer = StringBuffer();
-      int startIndex = 0;
-      final length = this.length;
-      while (startIndex < length) {
-        int position = indexOf(from, startIndex);
-        if (position == -1) {
-          break;
-        }
-        buffer.write(onNonMatch(substring(startIndex, position)));
-        buffer.write(onMatch(StringMatch(position, this, from)));
-        startIndex = position + patternLength;
-      }
-      buffer.write(onNonMatch(substring(startIndex)));
-      return buffer.toString();
-    }
-    StringBuffer buffer = StringBuffer();
-    int startIndex = 0;
-    for (Match match in from.allMatches(this)) {
-      buffer.write(onNonMatch(substring(startIndex, match.start)));
-      buffer.write(onMatch(match));
-      startIndex = match.end;
-    }
-    buffer.write(onNonMatch(substring(startIndex)));
-    return buffer.toString();
+    return splitMapJoinImpl(this, from, onMatch, onNonMatch);
   }
 
   String _replaceRange(int start, int end, String replacement) {
@@ -436,32 +382,7 @@ final class JSStringImpl extends js.JSExternWrapper
         (re as js.JSValue).toExternRef,
       );
     } else {
-      final result = <String>[];
-      // End of most recent match. That is, start of next part to add to result.
-      int start = 0;
-      // Length of most recent match.
-      // Set >0, so no match on the empty string causes the result to be [""].
-      int length = 1;
-      for (var match in pattern.allMatches(this)) {
-        int matchStart = match.start;
-        int matchEnd = match.end;
-        length = matchEnd - matchStart;
-        if (length == 0 && start == matchStart) {
-          // An empty match right after another match is ignored.
-          // This includes an empty match at the start of the string.
-          continue;
-        }
-        int end = matchStart;
-        result.add(substring(start, end));
-        start = matchEnd;
-      }
-      if (start < this.length || length > 0) {
-        // An empty match at the end of the string does not cause a "" at the
-        // end.  A non-empty match ending at the end of the string does add a
-        // "".
-        result.add(substring(start));
-      }
-      return result;
+      return genericSplitImpl(this, pattern);
     }
   }
 
@@ -873,10 +794,6 @@ final class JSStringImpl extends js.JSExternWrapper
     return last;
   }
 }
-
-String _matchString(Match match) => match[0]!;
-
-String _stringIdentity(String string) => string;
 
 // NOTE: The [replacement] does not need special escaping it will be used
 // as-is (due to passing `() => r` to the JS `replaceAll()` call)
